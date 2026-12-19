@@ -43,6 +43,21 @@ def browser_dir(home):
     return folder
 
 
+def terminal_environment(home):
+    env = {**os.environ, "CODEX_HOME": str(home)}
+    # A launch from a Codex tool session can carry its non-interactive settings.
+    if any(env.get(key) for key in ("CODEX_CI", "CODEX_THREAD_ID", "CODEX_SESSION_ID")):
+        env.pop("NO_COLOR", None)
+    for key in (
+        "CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS", "CODEX_CI", "CODEX_MANAGED_BY_NPM",
+        "CODEX_MANAGED_PACKAGE_ROOT", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
+        "CODEX_TOOL_CALL_ID", "CODEX_VERSION", "KONSOLE_DBUS_ACTIVATION_COOKIE",
+        "KONSOLE_DBUS_SERVICE", "KONSOLE_DBUS_SESSION", "KONSOLE_DBUS_WINDOW",
+    ):
+        env.pop(key, None)
+    return env
+
+
 def notes_page(db, query, page):
     rows = db.execute("""
         SELECT n.*, s.id IS NOT NULL AS session_available
@@ -243,17 +258,21 @@ class BrowserHandler(BaseHTTPRequestHandler):
         cwd = Path(session["cwd"])
         if not cwd.is_absolute() or not cwd.is_dir():
             return "The session’s saved working folder is unavailable."
-        if not shutil.which("codex"):
-            return "The codex command is missing from PATH."
         terminal = shutil.which("konsole")
         if not terminal or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             return "A desktop terminal is unavailable. Use Copy command to resume from a terminal."
-        command = [terminal, "--workdir", str(cwd), "-e", str(LAUNCHER), "--resume", thread_id]
+        shell = shutil.which(os.environ.get("SHELL") or "bash")
+        if not shell:
+            return "Your interactive shell is unavailable. Use Copy command to resume from a terminal."
+        resume = [str(LAUNCHER), "--resume", thread_id]
         if unarchive:
-            command.append("--unarchive")
+            resume.append("--unarchive")
+        # Use the default Konsole profile, and load the user's normal shell startup.
+        script = f"{shlex.join(resume)}; exec {shlex.quote(shell)} -i"
+        command = [terminal, "--workdir", str(cwd), "-e", shell, "-i", "-c", script]
+        env = terminal_environment(self.server.index.home)
         process = subprocess.Popen(
-            command, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True,
-            env={**os.environ, "CODEX_HOME": str(self.server.index.home)},
+            command, cwd=cwd, stdin=subprocess.DEVNULL, start_new_session=True, env=env,
         )
         try:
             if process.wait(timeout=0.25):

@@ -78,9 +78,26 @@ class FinderTest(unittest.TestCase):
 
     def test_browser_search_and_access(self):
         log = self.root / "browser-output"
+        terminal_record = self.root / "terminal.json"
+        fake_terminal = self.root / "konsole"
+        fake_terminal.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "keys = ('CODEX_HOME', 'NO_COLOR', 'CODEX_CI', 'CODEX_THREAD_ID', 'KONSOLE_DBUS_SESSION')\n"
+            "Path(os.environ['TEST_TERMINAL_RECORD']).write_text(json.dumps({"
+            "'args': sys.argv[1:], 'cwd': str(Path.cwd()), "
+            "'env': {k: os.environ.get(k) for k in keys}}))\n"
+        )
+        fake_terminal.chmod(0o755)
+        env = {
+            **self.env, "PATH": f"{self.root}:{self.env['PATH']}", "SHELL": "/bin/bash",
+            "DISPLAY": ":99", "NO_COLOR": "1", "CODEX_CI": "1", "CODEX_THREAD_ID": LAYOUT,
+            "KONSOLE_DBUS_SESSION": "/Sessions/99", "TEST_TERMINAL_RECORD": str(terminal_record),
+        }
         with log.open("w") as output:
             process = subprocess.Popen(
-                [FINDER, "--no-open"], env=self.env, stdout=output, stderr=output
+                [FINDER, "--no-open"], env=env, stdout=output, stderr=output
             )
             try:
                 url = None
@@ -117,6 +134,22 @@ class FinderTest(unittest.TestCase):
                 index = self.home / "thread-finder/index.sqlite"
                 self.assertEqual(index.parent.stat().st_mode & 0o777, 0o700)
                 self.assertEqual(index.stat().st_mode & 0o777, 0o600)
+                resume = Request(
+                    f"{base}/api/resume", data=json.dumps({"id": PARSER}).encode(),
+                    headers={**headers, "Origin": base, "Content-Type": "application/json"},
+                )
+                with urlopen(resume, timeout=3) as response:
+                    self.assertTrue(json.load(response)["ok"])
+                opened = json.loads(terminal_record.read_text())
+                self.assertEqual(opened["cwd"], str(self.cwd))
+                self.assertEqual(opened["args"][:6], [
+                    "--workdir", str(self.cwd), "-e", "/bin/bash", "-i", "-c",
+                ])
+                self.assertIn(f"--resume {PARSER}", opened["args"][6])
+                self.assertEqual(opened["env"], {
+                    "CODEX_HOME": str(self.home), "NO_COLOR": None, "CODEX_CI": None,
+                    "CODEX_THREAD_ID": None, "KONSOLE_DBUS_SESSION": None,
+                })
             finally:
                 if process.poll() is None:
                     process.send_signal(signal.SIGINT)
