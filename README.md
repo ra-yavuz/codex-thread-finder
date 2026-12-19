@@ -46,6 +46,27 @@ The terminal picker reads the local Codex thread database on each run. It shows
 records, and recent activity for ranking. `--all` shows every matching,
 unarchived interactive thread. Missing working folders are flagged in the list.
 
+### Search one conversation
+
+Open a session in the browser and use **Find in this chat** or press Ctrl+F.
+It searches the full indexed conversation for the text you type, including
+partial words and punctuation. Matching ignores case. The counter includes
+every occurrence, even when several appear in one message. Use the arrows,
+Enter or Shift+Enter to move between matches. Escape clears the search.
+The search box at the top keeps your library search.
+
+### Organize favorites
+
+Star a session, then select **Edit title & note**. Give it a short name and
+write down what to pick up next. The library search finds your custom title,
+the original title, and the session note. Clear the title to restore the
+original. Removing the star keeps your edits. Star the session again to edit them.
+
+These changes stay in the local browser index. Codex keeps its original thread
+name. The star beside an individual message still saves that message to **Notes**.
+
+### Local storage
+
 Browser mode starts a server protected by a private access token on `127.0.0.1` and
 copies searchable message text from local Codex JSONL logs into an index at
 `$CODEX_HOME/thread-finder/` (normally `~/.codex/thread-finder/`). Favorites

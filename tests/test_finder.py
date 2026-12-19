@@ -7,15 +7,21 @@ import re
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
 
 FINDER = Path(__file__).resolve().parents[1] / "bin/codex-thread-finder"
+sys.path.insert(0, str(FINDER.parents[1] / "lib/thread_finder"))
+from index import SessionIndex, chat_page, find_messages, save_details, session_page
+
+
 PARSER = "00000000-0000-4000-8000-000000000001"
 LAYOUT = "00000000-0000-4000-8000-000000000002"
 
@@ -76,6 +82,49 @@ class FinderTest(unittest.TestCase):
         output = subprocess.check_output([FINDER, "--resume", PARSER], env=env, text=True, timeout=10)
         self.assertEqual(output.splitlines(), [str(self.cwd), "resume", PARSER])
 
+    def test_find_across_pages_and_repeated_messages(self):
+        index = SessionIndex(self.home, self.root / "index.sqlite")
+        with closing(index.connect()) as db:
+            index.refresh_catalog(db)
+            for position in range(100):
+                body = "🔎 [Test] or [TEST]" if position in (0, 90) else "Other message"
+                db.execute("INSERT INTO documents VALUES (NULL, ?, ?, 'same', 'user', '', ?)",
+                           (PARSER, position, body))
+            db.execute("INSERT INTO documents VALUES (NULL, ?, 0, 'same', 'user', '', '[test]')", (LAYOUT,))
+            self.assertEqual(find_messages(db, PARSER, "[test]"), [(0, 2), (90, 2)])
+            self.assertEqual(find_messages(db, PARSER, "Parser tests"), [])
+            for position in (0, 90):
+                page = chat_page(db, PARSER, None, None, "", around=position, query="[test]")
+                self.assertTrue(page["anchor_found"])
+                self.assertLessEqual(len(page["messages"]), 30)
+                match = next(m for m in page["messages"] if m["position"] == position)
+                self.assertEqual(match["parts"], ["🔎 ", "[Test]", " or ", "[TEST]", ""])
+
+    def test_favorite_details_survive_catalog_refresh_and_restart(self):
+        path = self.root / "index.sqlite"
+        # Upgrade a browser that already has favorites.
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE favorites (session_id TEXT PRIMARY KEY, saved_at INTEGER NOT NULL)")
+            db.execute("INSERT INTO favorites VALUES (?, 1)", (PARSER,))
+        index = SessionIndex(self.home, path)
+        with closing(index.connect()) as db:
+            index.refresh_catalog(db)
+            self.assertFalse(save_details(db, LAYOUT, "Ignore", "Not starred"))
+            self.assertTrue(save_details(db, PARSER, "Recipe", "Check the glaze"))
+        with closing(sqlite3.connect(self.state)) as db, db:
+            db.execute("UPDATE threads SET title = 'Updated parser' WHERE id = ?", (PARSER,))
+        index = SessionIndex(self.home, path)
+        with closing(index.connect()) as db:
+            index.refresh_catalog(db)
+            items, _ = session_page(db, "glaze recipe updated", True, 0)
+            self.assertEqual([item["id"] for item in items], [PARSER])
+            self.assertEqual(items[0]["custom_title"], "Recipe")
+            self.assertEqual(items[0]["session_note"], "Check the glaze")
+            self.assertEqual(items[0]["title"], "Updated parser")
+            self.assertEqual(find_messages(db, PARSER, "glaze"), [])
+            self.assertTrue(save_details(db, PARSER, "", ""))
+            self.assertEqual(session_page(db, "glaze", False, 0)[0], [])
+
     def test_browser_search_and_access(self):
         log = self.root / "browser-output"
         terminal_record = self.root / "terminal.json"
@@ -117,29 +166,46 @@ class FinderTest(unittest.TestCase):
                 self.assertEqual(unauthenticated.exception.code, 401)
                 unauthenticated.exception.close()
 
+                def api(route, **data):
+                    request = Request(
+                        f"{base}/api/{route}",
+                        data=json.dumps(data).encode() if data else None,
+                        headers={**headers, "Origin": base, "Content-Type": "application/json"},
+                    )
+                    with urlopen(request, timeout=3) as response:
+                        return json.load(response)
+
                 items = []
                 for _ in range(100):
-                    query = Request(f"{base}/api/sessions?q=marzipan", headers=headers)
-                    with urlopen(query, timeout=3) as response:
-                        items = json.load(response)["items"]
+                    items = api("sessions?q=marzipan")["items"]
                     if items:
                         break
                     time.sleep(0.05)
                 self.assertEqual([item["id"] for item in items], [PARSER])
-                request = Request(f"{base}/api/chat?id={PARSER}", headers=headers)
-                with urlopen(request, timeout=3) as response:
-                    chat = json.load(response)
+                chat = api(f"chat?id={PARSER}")
                 self.assertIn("marzipan", chat["messages"][0]["body"])
                 self.assertIn(PARSER, chat["command"])
+                found = api(f"find?id={PARSER}&q=MARZIPAN")
+                position = chat["messages"][0]["position"]
+                self.assertEqual(found["matches"], [[position, 1]])
+                same = api(f"find?id={PARSER}&q=MARZIPAN&version={found['version']}")
+                self.assertTrue(same["unchanged"])
+                hit = api(f"chat?id={PARSER}&around={position}&q=MARZIPAN")
+                self.assertEqual(hit["messages"][0]["parts"][1], "marzipan")
+                details = {"id": PARSER, "custom_title": "Dessert", "session_note": "Try almonds"}
+                with self.assertRaises(HTTPError) as unstarred:
+                    api("details", **details)
+                self.assertEqual(unstarred.exception.code, 409)
+                unstarred.exception.close()
+                self.assertTrue(api("favorite", id=PARSER, saved=True)["ok"])
+                self.assertTrue(api("details", **details)["ok"])
+                favorite = api("sessions?view=favorites&q=almonds")["items"][0]
+                self.assertEqual(favorite["custom_title"], "Dessert")
+                self.assertEqual(favorite["session_note"], "Try almonds")
                 index = self.home / "thread-finder/index.sqlite"
                 self.assertEqual(index.parent.stat().st_mode & 0o777, 0o700)
                 self.assertEqual(index.stat().st_mode & 0o777, 0o600)
-                resume = Request(
-                    f"{base}/api/resume", data=json.dumps({"id": PARSER}).encode(),
-                    headers={**headers, "Origin": base, "Content-Type": "application/json"},
-                )
-                with urlopen(resume, timeout=3) as response:
-                    self.assertTrue(json.load(response)["ok"])
+                self.assertTrue(api("resume", id=PARSER)["ok"])
                 opened = json.loads(terminal_record.read_text())
                 self.assertEqual(opened["cwd"], str(self.cwd))
                 self.assertEqual(opened["args"][:6], [

@@ -43,6 +43,14 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 CREATE TABLE IF NOT EXISTS favorites (
     session_id TEXT PRIMARY KEY, saved_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS session_details (
+    session_id TEXT PRIMARY KEY, custom_title TEXT NOT NULL, session_note TEXT NOT NULL
+);
+CREATE VIEW IF NOT EXISTS browser_sessions AS
+    SELECT s.*, f.session_id IS NOT NULL AS favorite, f.saved_at,
+           COALESCE(d.custom_title, '') AS custom_title, COALESCE(d.session_note, '') AS session_note
+    FROM sessions s LEFT JOIN favorites f ON f.session_id=s.id
+    LEFT JOIN session_details d ON d.session_id=s.id;
 CREATE TABLE IF NOT EXISTS notes (
     session_id TEXT NOT NULL, key TEXT NOT NULL, role TEXT NOT NULL, stamp TEXT NOT NULL,
     body TEXT NOT NULL, title TEXT NOT NULL, cwd TEXT NOT NULL, saved_at INTEGER NOT NULL,
@@ -107,6 +115,32 @@ def boundary_at(stream, position):
     return blake2b(stream.read(position - start), digest_size=16).digest()
 
 
+def index_metadata(db, thread_id):
+    # Replacing the metadata row fires the existing full-text index triggers.
+    db.execute("DELETE FROM documents WHERE session_id=? AND position=-1", (thread_id,))
+    db.execute("""
+        INSERT INTO documents(session_id, position, key, role, stamp, body)
+        SELECT id, -1, '', 'metadata', '',
+               title || ' ' || original_title || ' ' || cwd || ' ' || id ||
+               ' ' || custom_title || ' ' || session_note
+        FROM browser_sessions WHERE id=?
+    """, (thread_id,))
+
+
+def save_details(db, thread_id, title, note):
+    with db:
+        result = db.execute("""
+            INSERT INTO session_details(session_id, custom_title, session_note)
+            SELECT id, ?, ? FROM browser_sessions WHERE id=? AND favorite
+            ON CONFLICT(session_id) DO UPDATE SET
+                custom_title=excluded.custom_title, session_note=excluded.session_note
+        """, (title, note, thread_id))
+        if not result.rowcount:
+            return False
+        index_metadata(db, thread_id)
+    return True
+
+
 class SessionIndex:
     def __init__(self, home, path):
         self.home = home
@@ -150,10 +184,7 @@ class SessionIndex:
                         archived=excluded.archived, available=excluded.available
                 """, row)
                 if not old or any(row[name] != old[name] for name in ("title", "original_title", "cwd")):
-                    body = " ".join((row["title"], row["original_title"], row["cwd"], row["id"]))
-                    db.execute("DELETE FROM documents WHERE session_id=? AND position=-1", (item["id"],))
-                    db.execute("INSERT INTO documents VALUES (NULL, ?, -1, '', 'metadata', '', ?)",
-                               (item["id"], body))
+                    index_metadata(db, item["id"])
             if known:
                 db.executemany("DELETE FROM sessions WHERE id=?", ((key,) for key in known))
                 changed = True
@@ -269,13 +300,12 @@ class SessionIndex:
 
 def session_page(db, query, favorites, page):
     offset = page * PAGE_SIZE
-    filter_sql = "WHERE f.session_id IS NOT NULL" if favorites else ""
+    filter_sql = "WHERE s.favorite" if favorites else ""
     terms = search_terms(query)
     if not terms:
-        order = "f.saved_at DESC, " if favorites else ""
+        order = "s.saved_at DESC, " if favorites else ""
         rows = db.execute(f"""
-            SELECT s.*, f.session_id IS NOT NULL AS favorite
-            FROM sessions s LEFT JOIN favorites f ON f.session_id=s.id
+            SELECT s.* FROM browser_sessions s
             {filter_sql} ORDER BY {order}s.updated DESC, s.id
             LIMIT ? OFFSET ?
         """, (PAGE_SIZE + 1, offset)).fetchall()
@@ -292,8 +322,8 @@ def session_page(db, query, favorites, page):
     score = " + ".join(f"{alias}.metadata_match" for alias in aliases)
     rows = db.execute(f"""
         WITH {with_sql}
-        SELECT s.*, f.session_id IS NOT NULL AS favorite, ({score}) AS relevance
-        FROM sessions s {joins} LEFT JOIN favorites f ON f.session_id=s.id
+        SELECT s.*, ({score}) AS relevance
+        FROM browser_sessions s {joins}
         {filter_sql} ORDER BY relevance DESC, s.updated DESC, s.id
         LIMIT ? OFFSET ?
     """, (*[f"body : {term}" for term in terms], PAGE_SIZE + 1, offset)).fetchall()
@@ -312,30 +342,48 @@ def session_page(db, query, favorites, page):
     return result, len(rows) > PAGE_SIZE
 
 
-def chat_page(db, thread_id, before, after, key):
-    session = db.execute("""
-        SELECT s.*, f.session_id IS NOT NULL AS favorite FROM sessions s
-        LEFT JOIN favorites f ON f.session_id=s.id WHERE id=?
-    """, (thread_id,)).fetchone()
+def find_messages(db, thread_id, query):
+    # The (session_id, position) index limits reads to this conversation. Keep
+    # only counts here, even if a single message contains thousands of matches.
+    rows = db.execute("""
+        SELECT position, body FROM documents
+        WHERE session_id=? AND position>=0 ORDER BY position
+    """, (thread_id,))
+    pattern = re.compile(re.escape(query), re.IGNORECASE)
+    lower = query.lower()
+    matches = []
+    for position, body in rows:
+        if query.isascii() and body.isascii():
+            count = body.lower().count(lower)
+        else:
+            count = len(pattern.findall(body))
+        if count:
+            matches.append((position, count))
+    return matches
+
+
+def chat_page(db, thread_id, before, after, key, around=None, query=""):
+    session = db.execute("SELECT * FROM browser_sessions WHERE id=?", (thread_id,)).fetchone()
     if not session:
         return None
     saved = "EXISTS(SELECT 1 FROM notes n WHERE n.session_id=d.session_id AND n.key=d.key)"
     columns = f"d.position, d.key, d.role, d.stamp, d.body, {saved} AS saved"
-    anchor = None
+    anchor = around
     if key:
-        anchor = db.execute(
+        row = db.execute(
             "SELECT position FROM documents WHERE session_id=? AND key=? ORDER BY position LIMIT 1",
             (thread_id, key),
         ).fetchone()
-    if anchor:
+        anchor = row[0] if row else None
+    if anchor is not None:
         previous = db.execute(f"""
             SELECT {columns} FROM documents d WHERE session_id=? AND position>=0 AND position<?
             ORDER BY position DESC LIMIT ?
-        """, (thread_id, anchor[0], PAGE_SIZE // 2)).fetchall()
+        """, (thread_id, anchor, PAGE_SIZE // 2)).fetchall()
         following = db.execute(f"""
             SELECT {columns} FROM documents d WHERE session_id=? AND position>=?
             ORDER BY position LIMIT ?
-        """, (thread_id, anchor[0], PAGE_SIZE - len(previous))).fetchall()
+        """, (thread_id, anchor, PAGE_SIZE - len(previous))).fetchall()
         rows = [*reversed(previous), *following]
     elif after is not None:
         rows = db.execute(f"""
@@ -353,5 +401,12 @@ def chat_page(db, thread_id, before, after, key):
     newer = bool(rows and db.execute("""
         SELECT 1 FROM documents WHERE session_id=? AND position>? LIMIT 1
     """, (thread_id, rows[-1]["position"])).fetchone())
-    return {"session": dict(session), "messages": [dict(row) for row in rows],
-            "older": older, "newer": newer, "anchor_found": bool(anchor)}
+    messages = [dict(row) for row in rows]
+    if query:
+        # Split just the visible page. Keep the original spelling and avoid
+        # translating Unicode character offsets between Python and JavaScript.
+        pattern = re.compile("(" + re.escape(query) + ")", re.IGNORECASE)
+        for message in messages:
+            message["parts"] = pattern.split(message.pop("body"))
+    return {"session": dict(session), "messages": messages, "older": older, "newer": newer,
+            "anchor_found": any(row["position"] == anchor for row in rows)}

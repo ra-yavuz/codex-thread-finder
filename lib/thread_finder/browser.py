@@ -20,7 +20,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from catalog import THREAD_ID
-from index import PAGE_SIZE, QUERY_TERMS, SessionIndex, chat_page, session_page
+from index import PAGE_SIZE, QUERY_TERMS, SessionIndex, chat_page, find_messages, save_details, session_page
 
 
 ROOT = Path(__file__).resolve().parent
@@ -60,16 +60,16 @@ def terminal_environment(home):
 
 def notes_page(db, query, page):
     rows = db.execute("""
-        SELECT n.*, s.id IS NOT NULL AS session_available
-        FROM notes n LEFT JOIN sessions s ON s.id=n.session_id
-        ORDER BY saved_at DESC, n.session_id, n.key
+        SELECT n.*, s.id IS NOT NULL AS session_available, COALESCE(s.custom_title, '') AS custom_title
+        FROM notes n LEFT JOIN browser_sessions s ON s.id=n.session_id
+        ORDER BY n.saved_at DESC, n.session_id, n.key
     """)
     terms = [(phrase or word).casefold() for phrase, word in QUERY_TERMS.findall(query)]
     notes = []
     skipped = 0
     for row in rows:
         if terms:
-            text = " ".join((row["title"], row["cwd"], row["body"])).casefold()
+            text = " ".join((row["title"], row["custom_title"], row["cwd"], row["body"])).casefold()
             if not all(term in text for term in terms):
                 continue
         if skipped < page * PAGE_SIZE:
@@ -138,7 +138,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
         if url.path == "/api/status":
             self.send_json(self.server.index.status)
             return
-        if url.path not in ("/api/sessions", "/api/chat", "/api/notes"):
+        if url.path not in ("/api/sessions", "/api/chat", "/api/find", "/api/notes"):
             self.send_json({"error": "Page not found."}, 404)
             return
 
@@ -148,7 +148,8 @@ class BrowserHandler(BaseHTTPRequestHandler):
             page = max(0, min(10_000, int(params.get("page", "0"))))
             before = int(params["before"]) if "before" in params else None
             after = int(params["after"]) if "after" in params else None
-            if any(value is not None and not 0 <= value < 2**63 for value in (before, after)):
+            around = int(params["around"]) if "around" in params else None
+            if any(value is not None and not 0 <= value < 2**63 for value in (before, after, around)):
                 raise ValueError
         except ValueError:
             self.send_json({"error": "Invalid search or page."}, 400)
@@ -166,7 +167,20 @@ class BrowserHandler(BaseHTTPRequestHandler):
                 if not THREAD_ID.fullmatch(thread_id) or (key and not KEY.fullmatch(key)):
                     self.send_json({"error": "Invalid session or message."}, 400)
                     return
-                chat = chat_page(db, thread_id, before, after, key)
+                if url.path == "/api/find":
+                    # Other sessions also change the global revision. Only repeat
+                    # the search when this session's indexing checkpoint moved.
+                    row = db.execute("""
+                        SELECT position, modified FROM checkpoints WHERE session_id=?
+                    """, (thread_id,)).fetchone()
+                    version = f"{row['position']}:{row['modified']}" if row else "missing"
+                    if params.get("version") == version:
+                        self.send_json({"unchanged": True})
+                        return
+                    matches = find_messages(db, thread_id, query) if query else []
+                    self.send_json({"matches": matches, "version": version})
+                    return
+                chat = chat_page(db, thread_id, before, after, key, around, query)
                 if chat is None:
                     self.send_json({"error": "This session is no longer in the local catalog."}, 404)
                 else:
@@ -196,7 +210,8 @@ class BrowserHandler(BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 4096 or self.headers.get_content_type() != "application/json":
+            limit = 32768 if self.path == "/api/details" else 4096
+            if not 0 < size <= limit or self.headers.get_content_type() != "application/json":
                 raise ValueError
             data = json.loads(self.rfile.read(size))
             thread_id = data["id"]
@@ -207,6 +222,13 @@ class BrowserHandler(BaseHTTPRequestHandler):
             if self.path == "/api/note":
                 if not isinstance(data.get("key"), str) or not KEY.fullmatch(data["key"]):
                     raise ValueError
+            if self.path == "/api/details":
+                title, note = data["custom_title"], data["session_note"]
+                if not isinstance(title, str) or not isinstance(note, str):
+                    raise ValueError
+                if len(title) > 240 or len(note) > 4000 or "\x00" in title + note:
+                    raise ValueError
+                (title + note).encode("utf-8")
         except (ValueError, KeyError, TypeError):
             self.send_json({"error": "Invalid request."}, 400)
             return
@@ -224,6 +246,10 @@ class BrowserHandler(BaseHTTPRequestHandler):
                         return
                 else:
                     db.execute("DELETE FROM favorites WHERE session_id=?", (thread_id,))
+            elif self.path == "/api/details":
+                if not save_details(db, thread_id, title.strip(), note.strip()):
+                    self.send_json({"error": "Star this session before editing its title and note."}, 409)
+                    return
             elif self.path == "/api/note":
                 if data["saved"]:
                     result = db.execute("""

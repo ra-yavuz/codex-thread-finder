@@ -37,6 +37,35 @@
     <section id="detail" class="detail" aria-label="Conversation"></section>
   </main>
 
+  <template id="chat-search-template">
+    <div class="chat-search" role="search" aria-label="Conversation">
+      <div class="search">
+        <span class="search-icon" aria-hidden="true"></span>
+        <input id="chat-query" type="search" placeholder="Find in this chat" maxlength="400"
+               aria-label="Find in this chat" autocomplete="off" spellcheck="false">
+      </div>
+      <span class="match-count" role="status"></span>
+      <button class="button" type="button" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled>↑</button>
+      <button class="button" type="button" aria-label="Next match" title="Next match (Enter)" disabled>↓</button>
+    </div>
+  </template>
+
+  <dialog id="details-dialog" aria-labelledby="details-heading">
+    <form id="details-form">
+      <h2 id="details-heading">Edit favorite</h2>
+      <label for="custom-title">Title</label>
+      <input id="custom-title" maxlength="240" autocomplete="off" aria-describedby="title-hint">
+      <p id="title-hint">Leave blank to use the original title.</p>
+      <label for="session-note">Session note</label>
+      <textarea id="session-note" maxlength="4000" rows="5" placeholder="What do you want to remember about this chat?"></textarea>
+      <p id="details-error" role="alert"></p>
+      <div class="detail-actions">
+        <button type="button" class="button" id="cancel-details">Cancel</button>
+        <button type="submit" class="button primary">Save changes</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast" role="status" hidden></div>
   <dialog id="copy-dialog">
     <h2>Resume from a terminal</h2>
