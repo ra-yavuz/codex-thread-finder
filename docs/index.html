@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex Thread Finder | Resume in the right folder</title>
+  <meta name="description" content="Find the Codex thread you remember and resume it in its original folder. A local terminal picker and optional chat search for Linux.">
+  <meta name="author" content="Ramazan Yavuz">
+  <link rel="canonical" href="https://ra-yavuz.github.io/codex-thread-finder/">
+  <style>
+    :root { color-scheme: light; --paper: #fffaf1; --ink: #201b17; --muted: #5d5147; --line: #d9cabc; --accent: #972d20; }
+    * { box-sizing: border-box; }
+    body { background: var(--paper); color: var(--ink); font: 1rem/1.6 system-ui, sans-serif; margin: 0; }
+    main, footer { max-width: 60rem; margin: auto; padding: 0 1.25rem; }
+    header { padding: clamp(2.5rem, 8vw, 6.5rem) 0 1.75rem; }
+    h1, h2 { font-family: Georgia, serif; line-height: 1.12; margin: 0 0 .7rem; }
+    h1 { font-size: clamp(2.7rem, 7vw, 5rem); letter-spacing: -.045em; }
+    h2 { font-size: clamp(1.65rem, 4vw, 2.4rem); }
+    p { max-width: 65ch; margin: 0 0 1rem; }
+    .deck { font-size: clamp(1.2rem, 3vw, 1.55rem); color: var(--muted); }
+    nav { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; align-items: center; margin-top: 1.4rem; }
+    a { color: var(--accent); text-underline-offset: .16em; }
+    .install { background: var(--accent); border-radius: .3rem; color: white; padding: .55rem .85rem; font-weight: 700; }
+    figure { margin: 0 0 2.4rem; }
+    img { display: block; width: 100%; height: auto; border-radius: .25rem; }
+    figcaption { color: var(--muted); font-size: .93rem; padding-top: .35rem; }
+    .sections { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1.5rem 2rem; }
+    section { border-top: 1px solid var(--line); padding-top: 1.2rem; }
+    pre { background: #24272b; color: #fcf1e4; padding: .8rem 1rem; border-radius: .25rem; overflow: auto; }
+    footer { margin-top: 2rem; padding-bottom: 2rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Codex Thread Finder</h1>
+      <p class="deck">Find the thread you remember. Resume it in the folder where it started.</p>
+      <nav aria-label="Project links">
+        <a class="install" href="https://github.com/ra-yavuz/codex-thread-finder#install">Install on Linux</a>
+        <a href="https://github.com/ra-yavuz/codex-thread-finder">Source code</a>
+        <a href="https://ramazan-yavuz.tr/articles/find-the-codex-thread-you-meant-to-resume.html">Read the article</a>
+      </nav>
+    </header>
+    <figure>
+      <img src="thread-finder-comic.webp" width="1600" height="547" alt="A developer asks which folder a thread was in, selects Parser tests from a numbered list, and sees the thread open next to its folder.">
+      <figcaption>The tabs and thread names are fictional.</figcaption>
+    </figure>
+    <div class="sections">
+      <section>
+        <h2>Pick a thread from any terminal</h2>
+        <p>See the sessions you revisit and the folders they belong to. Search by title or path, then pick a number to run Codex in the saved folder. Enter <code>c 3</code> to copy the third thread’s command from the terminal output.</p>
+        <pre><code>codex-thread-finder</code></pre>
+      </section>
+      <section>
+        <h2>Find a phrase from an old chat</h2>
+        <p>Open the optional local browser to search text in saved session logs, star a thread, or save a message as a note. The browser index stays on your machine.</p>
+        <pre><code>codex-thread-finder --browser</code></pre>
+      </section>
+    </div>
+  </main>
+  <footer>
+    <p>Ramazan Yavuz · MIT license. Provided as is, without warranty of any kind. You accept all risk from installing and using the software.</p>
+  </footer>
+</body>
+</html>

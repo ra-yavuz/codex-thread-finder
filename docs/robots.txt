@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://ra-yavuz.github.io/codex-thread-finder/sitemap.xml

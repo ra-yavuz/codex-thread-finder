@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Browse local Codex sessions or resume them from their saved folders."""
+
+import argparse
+from collections import Counter
+from contextlib import closing
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib" / "thread_finder"))
+from catalog import THREAD_ID, load_catalog, read_titles
+
+
+HISTORY_FILE = "resume-codex-launches.log"
+DEFAULT_LIMIT = 15
+
+
+@dataclass(frozen=True)
+class Thread:
+    id: str
+    cwd: str
+    title: str
+    updated_at: int
+
+    def matches(self, terms):
+        text = f"{self.title} {self.cwd} {self.id}".casefold()
+        return all(term in text for term in terms)
+
+
+def display_text(value):
+    return "".join(char if char.isprintable() else " " for char in value)
+
+
+def load_threads(codex_home):
+    databases = [
+        path for path in codex_home.glob("state_*.sqlite")
+        if path.stem[6:].isdigit()
+    ]
+    if not databases:
+        raise FileNotFoundError(f"No Codex thread database in {codex_home}")
+    database = max(databases, key=lambda path: int(path.stem[6:]))
+    titles = read_titles(codex_home / "session_index.jsonl")
+
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        columns = {row[1] for row in db.execute("PRAGMA table_info(threads)")}
+        name = "COALESCE(name, '')" if "name" in columns else "''"
+        time_columns = [
+            column for column in ("recency_at_ms", "updated_at_ms") if column in columns
+        ]
+        updated = ", ".join([*time_columns, "updated_at * 1000", "0"])
+        rows = db.execute(f"""
+            SELECT id, cwd, {name}, SUBSTR(title, 1, 200), COALESCE({updated})
+            FROM threads
+            WHERE archived = 0 AND source IN ('cli', 'vscode')
+        """).fetchall()
+
+    threads = []
+    for thread_id, cwd, name, title, updated_at in rows:
+        if not THREAD_ID.fullmatch(thread_id or "") or not cwd or not Path(cwd).is_absolute():
+            continue
+        title = name or titles.get(thread_id) or title or f"Thread {thread_id[:8]}"
+        title = " ".join(display_text(title).split()) or f"Thread {thread_id[:8]}"
+        threads.append(Thread(thread_id, cwd, title, updated_at))
+    return threads
+
+
+def read_tab_counts(path):
+    counts = Counter()
+    for record in path.glob("*.json"):
+        try:
+            entry = json.loads(record.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(entry, dict) and entry.get("service") and entry.get("session"):
+            thread_id = entry.get("sessionId")
+            if isinstance(thread_id, str):
+                counts[thread_id] += 1
+    return counts
+
+
+def read_launch_counts(path):
+    try:
+        with path.open(encoding="ascii", errors="replace") as launches:
+            return Counter(line.strip() for line in launches)
+    except FileNotFoundError:
+        return Counter()
+
+
+def launch(thread, codex_home):
+    executable = shutil.which("codex")
+    if not executable:
+        raise FileNotFoundError("The codex command is missing from PATH")
+    executable = os.path.abspath(executable)
+
+    try:
+        os.chdir(thread.cwd)
+    except OSError as error:
+        raise OSError(f"Cannot open saved folder {display_text(thread.cwd)} ({error.strerror})") from error
+
+    if "CODEX_HOME" in os.environ:
+        os.environ["CODEX_HOME"] = str(codex_home)
+    try:
+        history = codex_home / HISTORY_FILE
+        fd = os.open(history, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "a", encoding="ascii") as launches:
+            launches.write(f"{thread.id}\n")
+    except OSError as error:
+        print(f"Could not record this launch ({error.strerror}).", file=sys.stderr)
+    os.execv(executable, [executable, "resume", thread.id])
+
+
+def resume_command(thread_id, home):
+    args = ["codex", "resume", thread_id]
+    if os.environ.get("CODEX_HOME"):
+        args[:0] = ["env", f"CODEX_HOME={home}"]
+    return shlex.join(args)
+
+
+def choose(threads, codex_home):
+    while True:
+        try:
+            choice = input("Enter a number to resume, c NUMBER to print its command, or Enter to quit: ").strip()
+        except EOFError:
+            return
+        if not choice:
+            return
+        selection = re.fullmatch(r"(c\s+)?([0-9]+)", choice)
+        if selection and len(selection[2]) <= len(str(len(threads))):
+            number = int(selection[2])
+            if 1 <= number <= len(threads):
+                thread = threads[number - 1]
+                if selection[1]:
+                    print(f"(cd -- {shlex.quote(thread.cwd)} && {resume_command(thread.id, codex_home)})")
+                else:
+                    launch(thread, codex_home)
+                return
+        print(f"Choose a number from 1 to {len(threads)}.")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Find saved Codex threads and resume them in their original folders.",
+        epilog="Provided as is, without warranty. You accept all risk."
+    )
+    browser = parser.add_mutually_exclusive_group()
+    browser.add_argument("--browser", action="store_true", help="open the local full-text browser")
+    browser.add_argument("--no-open", action="store_true", help="run the local browser and print its private access URL")
+    parser.add_argument("--all", action="store_true", help="show all matches in the terminal picker")
+    parser.add_argument("--list", action="store_true", help="print terminal results without prompting")
+    parser.add_argument("--resume", help=argparse.SUPPRESS)
+    parser.add_argument("--unarchive", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("search", nargs="*", help="start with these search words")
+    args = parser.parse_args()
+    if (args.browser or args.no_open) and (args.all or args.list or args.resume):
+        parser.error("Browser mode cannot be combined with terminal options.")
+    if args.unarchive and not args.resume:
+        parser.error("--unarchive requires a thread to resume.")
+
+    home = Path.home()
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser().resolve()
+    if args.resume:
+        thread = next((item for item in load_catalog(codex_home) if item["id"] == args.resume), None)
+        if not thread or not thread["path"]:
+            sys.exit("codex-thread-finder: The local session log is missing.")
+        if not Path(thread["cwd"]).is_absolute():
+            sys.exit("codex-thread-finder: The session has no saved working folder.")
+        if thread["archived"]:
+            if not args.unarchive:
+                sys.exit("codex-thread-finder: This session is archived. Choose Unarchive and resume in the browser.")
+            executable = shutil.which("codex")
+            if not executable:
+                raise FileNotFoundError("The codex command is missing from PATH")
+            result = subprocess.run(
+                [os.path.abspath(executable), "unarchive", thread["id"]], cwd=thread["cwd"],
+                env={**os.environ, "CODEX_HOME": str(codex_home)},
+            )
+            if result.returncode:
+                sys.exit(result.returncode)
+        launch(Thread(thread["id"], thread["cwd"], thread["title"], thread["updated"]), codex_home)
+    if args.browser or args.no_open:
+        from browser import open_browser
+
+        open_browser(codex_home, " ".join(args.search), args.no_open)
+        return
+
+    threads = load_threads(codex_home)
+    if args.search:
+        terms = [term.casefold() for term in args.search]
+        threads = [thread for thread in threads if thread.matches(terms)]
+    if not threads:
+        print("No matching Codex threads.")
+        return
+
+    tabs = read_tab_counts(codex_home / "konsole-session-title")
+    launches = read_launch_counts(codex_home / HISTORY_FILE)
+    # The first observed tab can be the original start. Extra tabs are evidence
+    # of reopening. Launcher selections also count when they reuse the same tab.
+    threads.sort(key=lambda thread: (
+        max(tabs[thread.id] - 1, 0) + launches[thread.id], thread.updated_at
+    ), reverse=True)
+    visible = threads if args.all else threads[:DEFAULT_LIMIT]
+
+    if len(visible) < len(threads):
+        print(f"Showing {len(visible)} of {len(threads)} threads. Use --all or add search words.")
+    number_width = len(str(len(visible)))
+    for number, thread in enumerate(visible, 1):
+        title = thread.title
+        if len(title) > 90:
+            title = f"{title[:89]}…"
+        folder = Path(thread.cwd)
+        if folder == home or home in folder.parents:
+            shown_folder = Path("~") / folder.relative_to(home)
+        else:
+            shown_folder = folder
+        status = "" if folder.is_dir() else " (folder missing)"
+        print(f"{number:>{number_width}}. {title}")
+        print(f"{' ' * (number_width + 2)}{display_text(str(shown_folder))}{status}")
+
+    if not args.list and sys.stdin.isatty():
+        print()
+        choose(visible, codex_home)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, sqlite3.Error) as error:
+        sys.exit(f"codex-thread-finder: {error}")
+    except KeyboardInterrupt:
+        sys.exit(130)

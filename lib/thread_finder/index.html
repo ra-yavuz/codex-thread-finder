@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Codex sessions</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">&gt;_</span><h1>Codex sessions</h1></div>
+    <div class="search">
+      <span class="search-icon" aria-hidden="true"></span>
+      <input id="query" type="search" placeholder="Search titles, folders, and chat" maxlength="400"
+             aria-label="Search titles, folders, and chat" autocomplete="off" spellcheck="false">
+      <kbd aria-hidden="true">/</kbd>
+    </div>
+    <span id="index-status" class="index-status"></span>
+  </header>
+
+  <main class="workspace">
+    <aside class="library" aria-label="Session library">
+      <nav class="views" aria-label="Library views">
+        <button data-view="all" aria-current="page">Sessions</button>
+        <button data-view="favorites">Favorites</button>
+        <button data-view="notes">Notes</button>
+      </nav>
+      <div id="results" class="results" aria-label="Results"></div>
+      <div id="pager" class="pager" hidden>
+        <button id="previous" class="button subtle">Previous</button>
+        <span id="page-number"></span>
+        <button id="next" class="button subtle">Next</button>
+      </div>
+    </aside>
+    <section id="detail" class="detail" aria-label="Conversation"></section>
+  </main>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="copy-dialog">
+    <h2>Resume from a terminal</h2>
+    <label for="copy-text">Copy this command</label>
+    <textarea id="copy-text" readonly rows="3"></textarea>
+    <form method="dialog"><button class="button">Close</button></form>
+  </dialog>
+</body>
+</html>

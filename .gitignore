@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.env
+.env.*
+*.local.*
+*.sqlite*
+*.db*
+*.jsonl
+*.log
+.codex/
+.codex-state/
+sessions/
+archived_sessions/
